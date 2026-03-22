@@ -2,6 +2,12 @@
 
 Utilitário para macOS que ajuda a reduzir parte de **Dados do Sistema** limpando caches, logs, temporários e snapshots APFS locais (opcional), com automação via `launchd`.
 
+## Versao atual
+
+- `0.1.0`
+- changelog em `CHANGELOG.md`
+- versionamento semantico (SemVer)
+
 ## O que ele limpa
 - `~/Library/Caches`
 - `~/Library/Logs` (arquivos antigos)
