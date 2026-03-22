@@ -1,5 +1,8 @@
 # SystemDataManager (Swift)
 
+![CI](https://github.com/iegomes2010/SystemDataManager/actions/workflows/ci.yml/badge.svg)
+![Release](https://img.shields.io/github/v/release/iegomes2010/SystemDataManager)
+
 Utilitário para macOS que ajuda a reduzir parte de **Dados do Sistema** limpando caches, logs, temporários e snapshots APFS locais (opcional), com automação via `launchd`.
 
 ## Versao atual
