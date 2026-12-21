@@ -12,5 +12,12 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Compile
-        run: swiftc SystemDataManager.swift -o SystemDataManager
+      # Same flags as build_app_dmg.sh, without -O to keep the job fast.
+      - name: Compile CLI
+        run: swiftc -target "$(uname -m)-apple-macosx13.0" SystemDataManager.swift -o SystemDataManager
+
+      - name: Compile GUI
+        run: |
+          mkdir -p build
+          swiftc -parse-as-library -D GUI -target "$(uname -m)-apple-macosx13.0" \
+            SystemDataManager.swift SystemDataManagerApp.swift -o build/SystemDataManagerApp

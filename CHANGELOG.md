@@ -9,6 +9,14 @@ O formato segue a ideia de Keep a Changelog e o versionamento usa SemVer.
 ### Added
 - Opção `--run-now`: com `--install-daemon`, executa também uma limpeza real logo após a instalação.
 
+### Changed
+- A ferramenta de linha de comandos passa a ser compilada para macOS 13 ou posterior, tal como a app; antes exigia a versão do macOS da máquina de compilação. Continua a ser compilada só para a arquitetura dessa máquina.
+- O CI passa a compilar também a interface gráfica.
+
+### Fixed
+- `--install-daemon` executado a partir da cópia já instalada deixa de apagar o próprio binário: atualiza só a configuração e recarrega o agente.
+- `--install-daemon` passa a funcionar quando o comando é encontrado através do `PATH`.
+
 ### Security
 - `--install-daemon` deixa de limpar de imediato e em cada início de sessão (`RunAtLoad` desligado): a primeira limpeza acontece ao fim do primeiro intervalo. Quem já tinha a automação instalada deve instalá-la de novo.
 - Categorias que sejam links simbólicos para pastas pessoais (ex.: `DerivedData` para `~/Documents`) passam a ser recusadas, com uma mensagem que indica o destino. Os destinos em discos externos continuam a ser aceites.

@@ -23,8 +23,10 @@ Utilitário para macOS que ajuda a reduzir parte de **Dados do Sistema** limpand
 ## Compilar
 ```bash
 cd "/Volumes/SSD_KING1TB/15- PROJETOS PROGRAMACAO/SystemDataManager"
-swiftc SystemDataManager.swift -o SystemDataManager
+swiftc -target "$(uname -m)-apple-macosx13.0" SystemDataManager.swift -o SystemDataManager
 ```
+
+O binário funciona em macOS 13 ou posterior, na arquitetura do Mac onde é compilado. Sem `-target`, o `swiftc` exigiria a versão do macOS da máquina de compilação.
 
 ## Interface gráfica
 Requer macOS 13 ou posterior. Para compilar a app e gerar o DMG:
@@ -38,7 +40,7 @@ O script cria `dist/SystemDataManager.app` e `dist/SystemDataManager.dmg`, e com
 Para compilar só o executável da interface:
 ```bash
 mkdir -p build
-swiftc -parse-as-library -D GUI SystemDataManager.swift SystemDataManagerApp.swift -o build/SystemDataManagerApp
+swiftc -parse-as-library -D GUI -target "$(uname -m)-apple-macosx13.0" SystemDataManager.swift SystemDataManagerApp.swift -o build/SystemDataManagerApp
 ```
 
 Como usar:
@@ -99,6 +101,8 @@ A instalação **não** limpa nada de imediato: a primeira limpeza real acontece
 ```
 
 Se instalou a automação com a versão 0.3.0 ou anterior, volte a instalá-la com o binário novo: a configuração antiga limpa ao instalar e em cada início de sessão.
+
+Para mudar as opções, execute de novo `--install-daemon` com todas as opções pretendidas, a partir de qualquer cópia do programa, incluindo a instalada. Para atualizar a versão instalada, use o binário recém-compilado.
 
 Remover automação:
 ```bash

@@ -11,10 +11,15 @@ PLIST_PATH="$APP_DIR/Contents/Info.plist"
 DMG_STAGE="$DIST_DIR/dmg-stage"
 DMG_PATH="$DIST_DIR/SystemDataManager.dmg"
 
+# Minimum macOS 13 for both executables, on the architecture of this machine (not universal).
+# Without an explicit target, swiftc would require the macOS version of the build machine.
+# Must match LSMinimumSystemVersion in the Info.plist below.
+SWIFT_TARGET="$(uname -m)-apple-macosx13.0"
+
 mkdir -p "$DIST_DIR"
 
 # Build CLI executable
-swiftc "$ROOT_DIR/SystemDataManager.swift" -o "$ROOT_DIR/SystemDataManager"
+swiftc -target "$SWIFT_TARGET" "$ROOT_DIR/SystemDataManager.swift" -o "$ROOT_DIR/SystemDataManager"
 
 # Create .app bundle
 rm -rf "$APP_DIR"
@@ -22,9 +27,8 @@ mkdir -p "$MACOS_DIR" "$RESOURCES_DIR"
 cp "$ROOT_DIR/AppIcon.icns" "$RESOURCES_DIR/AppIcon.icns"
 
 # Build GUI executable: -D GUI leaves out the CLI entry point, the app provides @main.
-# The explicit target must match LSMinimumSystemVersion in the Info.plist below.
 swiftc -O -parse-as-library -D GUI \
-    -target "$(uname -m)-apple-macosx13.0" \
+    -target "$SWIFT_TARGET" \
     "$ROOT_DIR/SystemDataManager.swift" "$ROOT_DIR/SystemDataManagerApp.swift" \
     -o "$MACOS_DIR/SystemDataManager"
 chmod 755 "$MACOS_DIR/SystemDataManager"
