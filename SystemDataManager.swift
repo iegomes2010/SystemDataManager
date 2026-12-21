@@ -9,7 +9,17 @@ enum CleanMode {
     case bundles(extension: String)
 }
 
+enum CleanCategory: Hashable {
+    case userCaches
+    case userLogs
+    case derivedData
+    case simulatorCaches
+    case temporaryFiles
+    case archives
+}
+
 struct CleanTarget {
+    let category: CleanCategory
     let name: String
     let path: String
     let minAgeDays: Int
@@ -18,11 +28,147 @@ struct CleanTarget {
     let excludedNamePrefixes: [String]
 }
 
+/// Motivo para não tocar num item ou numa categoria. Não é um erro.
+enum SkipReason {
+    /// EPERM: o macOS (TCC) bloqueia o acesso; resolve-se com Acesso Total ao Disco.
+    case fullDiskAccess
+    /// EACCES: permissões do próprio ficheiro; o Acesso Total ao Disco não ajuda.
+    case permission
+    case unreadable
+    /// O item, ou o seu alvo, fica fora da pasta esperada.
+    case unsafe
+
+    init(_ error: Error) {
+        if let cleanError = error as? CleanError {
+            self = cleanError.reason
+            return
+        }
+        if let code = posixCode(of: error) {
+            switch code {
+            case EPERM: self = .fullDiskAccess
+            case EACCES: self = .permission
+            default: self = .unreadable
+            }
+            return
+        }
+        let nsError = error as NSError
+        let isPermission = nsError.domain == NSCocoaErrorDomain && nsError.code == NSFileReadNoPermissionError
+        self = isPermission ? .permission : .unreadable
+    }
+}
+
+struct SkippedItem {
+    let path: String
+    let reason: SkipReason
+    let detail: String
+
+    init(_ url: URL, _ error: Error) {
+        path = url.path
+        reason = SkipReason(error)
+        detail = error.localizedDescription
+    }
+
+    /// Uma linha por motivo, sem caminhos (ex.: "3 itens ignorados por falta de permissão").
+    static func summary(of items: [SkippedItem]) -> [String] {
+        func line(_ count: Int, _ why: String) -> String? {
+            guard count > 0 else { return nil }
+            return "\(count) \(count == 1 ? "item ignorado" : "itens ignorados") \(why)"
+        }
+        return [
+            line(items.filter { $0.reason == .fullDiskAccess || $0.reason == .permission }.count, "por falta de permissão"),
+            line(items.filter { $0.reason == .unreadable }.count, "por não ser possível ler a data ou o conteúdo"),
+            line(items.filter { $0.reason == .unsafe }.count, "por segurança")
+        ].compactMap { $0 }
+    }
+}
+
+/// Categoria cuja pasta não pôde ser lida.
+struct UnreadableTarget {
+    let name: String
+    let reason: SkipReason
+
+    var message: String {
+        switch reason {
+        case .fullDiskAccess: return "Não lido: falta Acesso Total ao Disco"
+        case .permission: return "Não lido: sem permissão de leitura"
+        case .unreadable: return "Não foi possível ler a pasta"
+        case .unsafe: return "Ignorado: aponta para uma pasta não permitida"
+        }
+    }
+}
+
+/// Código POSIX na origem de um erro do Foundation, se existir.
+func posixCode(of error: Error) -> Int32? {
+    var current: NSError? = error as NSError
+    while let nsError = current {
+        if nsError.domain == NSPOSIXErrorDomain {
+            return Int32(nsError.code)
+        }
+        current = nsError.userInfo[NSUnderlyingErrorKey] as? NSError
+    }
+    let nsError = error as NSError
+    let isMissing = nsError.domain == NSCocoaErrorDomain
+        && [NSFileNoSuchFileError, NSFileReadNoSuchFileError].contains(nsError.code)
+    return isMissing ? ENOENT : nil
+}
+
+/// Item que devia ter sido apagado e continua no disco.
+struct RemovalFailure {
+    enum Reason: CaseIterable {
+        case protected, permission, inUse, readOnlyDisk, other
+
+        var text: String {
+            switch self {
+            case .protected: return "por bloqueio ou proteção do macOS"
+            case .permission: return "por falta de permissão"
+            case .inUse: return "por estar em uso"
+            case .readOnlyDisk: return "por o disco ser só de leitura"
+            case .other: return "por outro motivo"
+            }
+        }
+    }
+
+    let path: String
+    let reason: Reason
+    let detail: String
+
+    init(_ url: URL, _ error: Error) {
+        path = url.path
+        detail = error.localizedDescription
+        switch posixCode(of: error) {
+        case EPERM: reason = .protected
+        case EACCES: reason = .permission
+        // ENOTEMPTY/ENOENT só chegam aqui se o conteúdo continuar a mudar depois de novas tentativas.
+        case EBUSY, ETXTBSY, ENOTEMPTY, ENOENT: reason = .inUse
+        case EROFS: reason = .readOnlyDisk
+        default: reason = .other
+        }
+    }
+
+    /// Uma linha por causa (ex.: "2 itens não apagados por falta de permissão").
+    /// `examples` é o número de caminhos a mostrar em cada linha.
+    static func summary(of failures: [RemovalFailure], examples: Int = 0) -> [String] {
+        Reason.allCases.compactMap { reason in
+            let group = failures.filter { $0.reason == reason }
+            guard !group.isEmpty else { return nil }
+            let line = "\(group.count) \(group.count == 1 ? "item não apagado" : "itens não apagados") \(reason.text)"
+            guard examples > 0 else { return line }
+            let paths = group.prefix(examples).map { ($0.path as NSString).abbreviatingWithTildeInPath }
+            let rest = group.count - paths.count
+            return line + ": " + paths.joined(separator: ", ") + (rest > 0 ? " e mais \(rest)" : "")
+        }
+    }
+}
+
 struct CleanResult {
     var scannedBytes: UInt64 = 0
     var deletedBytes: UInt64 = 0
     var deletedItems: Int = 0
-    var errors: [String] = []
+    /// Itens que não foram lidos ou validados, e por isso nunca são apagados.
+    var skipped: [SkippedItem] = []
+    var unreadableTargets: [UnreadableTarget] = []
+    /// Só falhas reais de remoção.
+    var errors: [RemovalFailure] = []
 }
 
 struct SnapshotInfo {
@@ -40,9 +186,11 @@ struct SnapshotCleanResult {
 
 struct CleanError: LocalizedError {
     let message: String
+    let reason: SkipReason
 
-    init(_ message: String) {
+    init(_ message: String, reason: SkipReason = .unreadable) {
         self.message = message
+        self.reason = reason
     }
 
     var errorDescription: String? { message }
@@ -82,7 +230,7 @@ final class SystemDataManager {
     private let homeDirectory: String
     private static let snapshotConfirmationPhrase = "YES_DELETE_SNAPSHOTS"
     private static let userCachesMinAgeDays = 3
-    private static let protectedCachePrefixes = ["com.apple.", "CloudKit"]
+    private static let protectedCachePrefixes = ["com.apple.", "CloudKit", "familycircled", "FamilyCircle"]
 
     init() {
         self.homeDirectory = NSHomeDirectory()
@@ -112,10 +260,9 @@ final class SystemDataManager {
         print("Status de limpeza (somente leitura):")
         print("- Espaço potencial de limpeza: \(format(bytes: result.scannedBytes))")
         print("- Itens elegíveis: \(result.deletedItems)")
-        print("- Erros de acesso: \(result.errors.count)")
-        printErrorDetails(result.errors)
+        printSkipped(result, verbose: config.verbose)
 
-        var hasErrors = !result.errors.isEmpty
+        var hasErrors = false
 
         if config.includeSnapshots {
             let snapshotResult = processSnapshots(dryRun: true, retentionDays: config.snapshotRetentionDays, verbose: config.verbose, allowDelete: false)
@@ -146,8 +293,9 @@ final class SystemDataManager {
         print("- Espaço analisado: \(format(bytes: result.scannedBytes))")
         print(config.dryRun ? "- Espaço estimado para liberar: \(format(bytes: result.scannedBytes))" : "- Espaço liberado: \(format(bytes: result.deletedBytes))")
         print("- Itens \(config.dryRun ? "elegíveis" : "removidos"): \(result.deletedItems)")
-        print("- Erros de acesso: \(result.errors.count)")
-        printErrorDetails(result.errors)
+        print("- Itens não apagados: \(result.errors.count)")
+        printSkipped(result, verbose: config.verbose)
+        printFailures(result.errors, verbose: config.verbose)
 
         var hasErrors = !result.errors.isEmpty
 
@@ -185,17 +333,40 @@ final class SystemDataManager {
         return hasErrors ? ExitCode.partialErrors : ExitCode.success
     }
 
-    private func printErrorDetails(_ errors: [String]) {
-        guard !errors.isEmpty else { return }
-        printError("\nDetalhes de erros:")
-        for error in errors {
-            printError("- \(error)")
+    private func printSkipped(_ result: CleanResult, verbose: Bool) {
+        for target in result.unreadableTargets {
+            print("- \(target.name): \(target.message)")
+        }
+        for line in SkippedItem.summary(of: result.skipped) {
+            print("- \(line)")
+        }
+        guard !result.skipped.isEmpty else { return }
+        if verbose {
+            print("\nItens ignorados:")
+            for item in result.skipped {
+                print("- \(item.path): \(item.detail)")
+            }
+        } else {
+            print("  (use --verbose para ver quais)")
         }
     }
 
-    private func makeTargets(config: Config) -> [CleanTarget] {
+    private func printFailures(_ failures: [RemovalFailure], verbose: Bool) {
+        guard !failures.isEmpty else { return }
+        printError("\nItens que não foi possível apagar:")
+        for line in RemovalFailure.summary(of: failures, examples: verbose ? 0 : 3) {
+            printError("- \(line)")
+        }
+        guard verbose else { return }
+        for failure in failures {
+            printError("  - \(failure.path): \(failure.detail)")
+        }
+    }
+
+    func makeTargets(config: Config) -> [CleanTarget] {
         var targets = [
             CleanTarget(
+                category: .userCaches,
                 name: "Cache do usuário",
                 path: "\(homeDirectory)/Library/Caches",
                 minAgeDays: Self.userCachesMinAgeDays,
@@ -203,6 +374,7 @@ final class SystemDataManager {
                 excludedNamePrefixes: Self.protectedCachePrefixes
             ),
             CleanTarget(
+                category: .userLogs,
                 name: "Logs antigos do usuário",
                 path: "\(homeDirectory)/Library/Logs",
                 minAgeDays: config.retentionDays,
@@ -210,6 +382,7 @@ final class SystemDataManager {
                 excludedNamePrefixes: []
             ),
             CleanTarget(
+                category: .derivedData,
                 name: "Xcode DerivedData",
                 path: "\(homeDirectory)/Library/Developer/Xcode/DerivedData",
                 minAgeDays: 0,
@@ -217,6 +390,7 @@ final class SystemDataManager {
                 excludedNamePrefixes: []
             ),
             CleanTarget(
+                category: .simulatorCaches,
                 name: "Simulator Caches",
                 path: "\(homeDirectory)/Library/Developer/CoreSimulator/Caches",
                 minAgeDays: 0,
@@ -224,6 +398,7 @@ final class SystemDataManager {
                 excludedNamePrefixes: []
             ),
             CleanTarget(
+                category: .temporaryFiles,
                 name: "Temporary Directory",
                 path: NSTemporaryDirectory(),
                 minAgeDays: 1,
@@ -235,6 +410,7 @@ final class SystemDataManager {
         if config.includeArchives {
             targets.append(
                 CleanTarget(
+                    category: .archives,
                     name: "Xcode Archives antigos",
                     path: "\(homeDirectory)/Library/Developer/Xcode/Archives",
                     minAgeDays: max(config.retentionDays, 14),
@@ -247,16 +423,25 @@ final class SystemDataManager {
         return targets
     }
 
-    private func scanTarget(_ target: CleanTarget, result: inout CleanResult, dryRun: Bool, verbose: Bool) {
+    func scanTarget(_ target: CleanTarget, result: inout CleanResult, dryRun: Bool, verbose: Bool) {
         let expandedPath = (target.path as NSString).expandingTildeInPath
-        var isDir: ObjCBool = false
 
-        guard fileManager.fileExists(atPath: expandedPath, isDirectory: &isDir), isDir.boolValue else {
+        // A raiz pode ser um symlink (ex.: DerivedData movido para um disco externo). Tudo o que se
+        // segue usa o caminho real, porque listar o próprio symlink falha mesmo com permissão.
+        let canonicalRoot: String
+        do {
+            canonicalRoot = try canonicalPath(expandedPath)
+            var isDir: ObjCBool = false
+            guard fileManager.fileExists(atPath: canonicalRoot, isDirectory: &isDir), isDir.boolValue else {
+                return
+            }
+            try validateRoot(canonicalRoot)
+            // Verifica já o acesso à raiz, para distinguir uma categoria ilegível de itens ilegíveis.
+            _ = try fileManager.contentsOfDirectory(atPath: canonicalRoot)
+        } catch let error as POSIXError where error.code == .ENOENT {
             return
-        }
-
-        guard let canonicalRoot = canonicalPath(expandedPath) else {
-            result.errors.append("\(target.name) (\(expandedPath)): não foi possível resolver o caminho real da raiz; alvo ignorado")
+        } catch {
+            result.unreadableTargets.append(UnreadableTarget(name: target.name, reason: SkipReason(error)))
             return
         }
 
@@ -266,41 +451,90 @@ final class SystemDataManager {
 
         let items: [URL]
         do {
-            items = try itemsToClean(for: target, rootPath: expandedPath, errors: &result.errors)
+            items = try itemsToClean(for: target, rootPath: canonicalRoot, skipped: &result.skipped)
+                .filter { !isSystemProtected($0) }
         } catch {
-            result.errors.append("\(target.name) (\(expandedPath)): falha ao ler o diretório: \(error.localizedDescription)")
+            result.unreadableTargets.append(UnreadableTarget(name: target.name, reason: SkipReason(error)))
             return
         }
 
         for url in items {
+            let size: UInt64
             do {
                 try validateInsideRoot(url, canonicalRoot: canonicalRoot)
-                let size = try sizeOfItem(at: url)
-                result.scannedBytes += size
-
-                if dryRun {
-                    result.deletedItems += 1
-                } else {
-                    // Revalidar imediatamente antes de apagar para reduzir a janela de corrida.
+                size = try sizeOfItem(at: url)
+                // Revalidar imediatamente antes de apagar para reduzir a janela de corrida.
+                if !dryRun {
                     try validateInsideRoot(url, canonicalRoot: canonicalRoot)
-                    try fileManager.removeItem(at: url)
-                    result.deletedItems += 1
-                    result.deletedBytes += size
-                }
-
-                if verbose {
-                    let action = dryRun ? "elegível" : "removido"
-                    print("  - \(url.path) (\(format(bytes: size))) [\(action)]")
                 }
             } catch {
-                result.errors.append("\(url.path): \(error.localizedDescription)")
+                // O que não se consegue ler ou validar nunca é apagado.
+                result.skipped.append(SkippedItem(url, error))
+                continue
+            }
+
+            result.scannedBytes += size
+            if !dryRun {
+                do {
+                    guard try removeItem(at: url, canonicalRoot: canonicalRoot) else { continue }
+                } catch {
+                    result.errors.append(RemovalFailure(url, error))
+                    // Uma pasta pode ter sido apagada só em parte: conta o que foi mesmo libertado.
+                    if let remaining = try? sizeOfItem(at: url), remaining < size {
+                        result.deletedBytes += size - remaining
+                    }
+                    continue
+                }
+                result.deletedBytes += size
+            }
+            result.deletedItems += 1
+
+            if verbose {
+                let action = dryRun ? "elegível" : "removido"
+                print("  - \(url.path) (\(format(bytes: size))) [\(action)]")
+            }
+        }
+
+        // O que entretanto desapareceu não ficou por limpar.
+        result.skipped.removeAll { isMissing($0.path) }
+    }
+
+    /// Apaga o item; devolve `false` se ele já não existia. Volta a tentar se o conteúdo
+    /// mudar durante a remoção (outra app a criar ou a apagar ficheiros na mesma pasta).
+    private func removeItem(at url: URL, canonicalRoot: String) throws -> Bool {
+        var attemptsLeft = 3
+        while true {
+            do {
+                try fileManager.removeItem(at: url)
+                return true
+            } catch {
+                if isMissing(url.path) {
+                    return false
+                }
+                attemptsLeft -= 1
+                let code = posixCode(of: error)
+                guard attemptsLeft > 0, code == ENOENT || code == ENOTEMPTY else { throw error }
+                try validateInsideRoot(url, canonicalRoot: canonicalRoot)
             }
         }
     }
 
+    private func isMissing(_ path: String) -> Bool {
+        var info = stat()
+        return lstat(path, &info) != 0 && errno == ENOENT
+    }
+
+    /// Pastas e ficheiros que o macOS marca como não removíveis (ex.: as pastas dos seus serviços
+    /// no diretório temporário, com "sunlnk"). Nem o Acesso Total ao Disco permite apagá-los.
+    private func isSystemProtected(_ url: URL) -> Bool {
+        var info = stat()
+        guard lstat(url.path, &info) == 0 else { return false }
+        return info.st_flags & UInt32(SF_NOUNLINK | SF_IMMUTABLE | SF_APPEND | SF_RESTRICTED) != 0
+    }
+
     /// Lista os itens elegíveis. Falhas ao ler a raiz são propagadas; falhas por item
-    /// são registadas em `errors` e o item é ignorado (nunca tratado como antigo).
-    private func itemsToClean(for target: CleanTarget, rootPath: String, errors: inout [String]) throws -> [URL] {
+    /// são registadas em `skipped` e o item é ignorado (nunca tratado como antigo).
+    private func itemsToClean(for target: CleanTarget, rootPath: String, skipped: inout [SkippedItem]) throws -> [URL] {
         let rootURL = URL(fileURLWithPath: rootPath)
         let minAgeDays = target.minAgeDays
         let cutoff = Date().addingTimeInterval(TimeInterval(-minAgeDays * 24 * 60 * 60))
@@ -322,16 +556,16 @@ final class SystemDataManager {
                         items.append(url)
                     }
                 } catch {
-                    errors.append("\(url.path): data de modificação ilegível (\(error.localizedDescription)); item ignorado")
+                    skipped.append(SkippedItem(url, error))
                 }
             }
             return items
 
         case .regularFiles:
             let resourceKeys: Set<URLResourceKey> = [.isRegularFileKey, .isDirectoryKey, .contentModificationDateKey]
-            var enumerationErrors: [String] = []
+            var enumerationSkips: [SkippedItem] = []
             guard let enumerator = fileManager.enumerator(at: rootURL, includingPropertiesForKeys: Array(resourceKeys), options: [.skipsHiddenFiles], errorHandler: { failedURL, error in
-                enumerationErrors.append("\(failedURL.path): \(error.localizedDescription)")
+                enumerationSkips.append(SkippedItem(failedURL, error))
                 return true
             }) else {
                 throw CleanError("não foi possível percorrer o diretório")
@@ -343,7 +577,7 @@ final class SystemDataManager {
                 do {
                     values = try fileURL.resourceValues(forKeys: resourceKeys)
                 } catch {
-                    errors.append("\(fileURL.path): \(error.localizedDescription); item ignorado")
+                    skipped.append(SkippedItem(fileURL, error))
                     continue
                 }
 
@@ -361,21 +595,21 @@ final class SystemDataManager {
                     continue
                 }
                 guard let modDate = values.contentModificationDate else {
-                    errors.append("\(fileURL.path): data de modificação indisponível; item ignorado")
+                    skipped.append(SkippedItem(fileURL, CleanError("data de modificação indisponível")))
                     continue
                 }
                 if modDate < cutoff {
                     items.append(fileURL)
                 }
             }
-            errors.append(contentsOf: enumerationErrors)
+            skipped.append(contentsOf: enumerationSkips)
             return items
 
         case .bundles(let bundleExtension):
             let resourceKeys: Set<URLResourceKey> = [.isDirectoryKey]
-            var enumerationErrors: [String] = []
+            var enumerationSkips: [SkippedItem] = []
             guard let enumerator = fileManager.enumerator(at: rootURL, includingPropertiesForKeys: Array(resourceKeys), options: [.skipsHiddenFiles], errorHandler: { failedURL, error in
-                enumerationErrors.append("\(failedURL.path): \(error.localizedDescription)")
+                enumerationSkips.append(SkippedItem(failedURL, error))
                 return true
             }) else {
                 throw CleanError("não foi possível percorrer o diretório")
@@ -387,7 +621,7 @@ final class SystemDataManager {
                 do {
                     values = try url.resourceValues(forKeys: resourceKeys)
                 } catch {
-                    errors.append("\(url.path): \(error.localizedDescription); item ignorado")
+                    skipped.append(SkippedItem(url, error))
                     continue
                 }
 
@@ -411,10 +645,10 @@ final class SystemDataManager {
                         items.append(url)
                     }
                 } catch {
-                    errors.append("\(url.path): data de modificação ilegível (\(error.localizedDescription)); bundle ignorado")
+                    skipped.append(SkippedItem(url, error))
                 }
             }
-            errors.append(contentsOf: enumerationErrors)
+            skipped.append(contentsOf: enumerationSkips)
             return items
         }
     }
@@ -445,8 +679,8 @@ final class SystemDataManager {
         }
 
         var enumerationError: Error?
-        guard let enumerator = fileManager.enumerator(at: url, includingPropertiesForKeys: [.contentModificationDateKey], options: [], errorHandler: { failedURL, error in
-            enumerationError = CleanError("\(failedURL.path): \(error.localizedDescription)")
+        guard let enumerator = fileManager.enumerator(at: url, includingPropertiesForKeys: [.contentModificationDateKey], options: [], errorHandler: { _, error in
+            enumerationError = error
             return false
         }) else {
             throw CleanError("não foi possível percorrer o conteúdo")
@@ -471,9 +705,9 @@ final class SystemDataManager {
         return latest
     }
 
-    private func canonicalPath(_ path: String) -> String? {
+    private func canonicalPath(_ path: String) throws -> String {
         guard let resolved = realpath(path, nil) else {
-            return nil
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
         }
         defer { free(resolved) }
         return String(cString: resolved)
@@ -487,18 +721,24 @@ final class SystemDataManager {
         return path.hasPrefix(rootWithSlash)
     }
 
+    /// Recusa raízes cujo caminho real seja um volume inteiro, a pasta pessoal ou uma pasta que a contenha.
+    private func validateRoot(_ canonicalRoot: String) throws {
+        let isVolume = try URL(fileURLWithPath: canonicalRoot).resourceValues(forKeys: [.isVolumeKey]).isVolume
+        guard isVolume != true,
+              !isPath(try canonicalPath(homeDirectory), inside: canonicalRoot, allowEqual: true) else {
+            throw CleanError("a raiz resolve para \(canonicalRoot)", reason: .unsafe)
+        }
+    }
+
     /// Garante que o item (e, se for symlink, o seu alvo resolvido) fica dentro da raiz esperada.
     private func validateInsideRoot(_ url: URL, canonicalRoot: String) throws {
         let parentPath = url.deletingLastPathComponent().path
-        guard let canonicalParent = canonicalPath(parentPath),
-              isPath(canonicalParent, inside: canonicalRoot, allowEqual: true) else {
-            throw CleanError("diretório pai resolve para fora da raiz \(canonicalRoot); item ignorado")
+        guard isPath(try canonicalPath(parentPath), inside: canonicalRoot, allowEqual: true) else {
+            throw CleanError("diretório pai resolve para fora da raiz \(canonicalRoot)", reason: .unsafe)
         }
-        guard let resolved = canonicalPath(url.path) else {
-            throw CleanError("não foi possível resolver o alvo (symlink quebrado?); item ignorado")
-        }
+        let resolved = try canonicalPath(url.path)
         guard isPath(resolved, inside: canonicalRoot, allowEqual: false) else {
-            throw CleanError("alvo resolvido \(resolved) fica fora da raiz \(canonicalRoot); item ignorado")
+            throw CleanError("alvo resolvido \(resolved) fica fora da raiz \(canonicalRoot)", reason: .unsafe)
         }
     }
 
@@ -508,15 +748,22 @@ final class SystemDataManager {
         if values.isDirectory == true {
             var total: UInt64 = 0
             var enumerationError: Error?
-            guard let enumerator = fileManager.enumerator(at: url, includingPropertiesForKeys: [.fileSizeKey, .totalFileAllocatedSizeKey], options: [.skipsHiddenFiles], errorHandler: { failedURL, error in
-                enumerationError = CleanError("\(failedURL.path): \(error.localizedDescription)")
+            guard let enumerator = fileManager.enumerator(at: url, includingPropertiesForKeys: [.fileSizeKey, .totalFileAllocatedSizeKey], options: [.skipsHiddenFiles], errorHandler: { _, error in
+                // Ficheiros que desaparecem a meio da contagem já não ocupam espaço.
+                if posixCode(of: error) == ENOENT { return true }
+                enumerationError = error
                 return false
             }) else {
                 throw CleanError("não foi possível calcular o tamanho")
             }
 
             for case let childURL as URL in enumerator {
-                let childValues = try childURL.resourceValues(forKeys: [.fileSizeKey, .totalFileAllocatedSizeKey])
+                let childValues: URLResourceValues
+                do {
+                    childValues = try childURL.resourceValues(forKeys: [.fileSizeKey, .totalFileAllocatedSizeKey])
+                } catch where posixCode(of: error) == ENOENT {
+                    continue
+                }
                 if let allocated = childValues.totalFileAllocatedSize {
                     total += UInt64(allocated)
                 } else if let fileSize = childValues.fileSize {
@@ -539,14 +786,14 @@ final class SystemDataManager {
         return 0
     }
 
-    private func format(bytes: UInt64) -> String {
+    func format(bytes: UInt64) -> String {
         let formatter = ByteCountFormatter()
         formatter.allowedUnits = [.useKB, .useMB, .useGB, .useTB]
         formatter.countStyle = .file
         return formatter.string(fromByteCount: Int64(bytes))
     }
 
-    private func processSnapshots(dryRun: Bool, retentionDays: Int, verbose: Bool, allowDelete: Bool) -> SnapshotCleanResult {
+    func processSnapshots(dryRun: Bool, retentionDays: Int, verbose: Bool, allowDelete: Bool) -> SnapshotCleanResult {
         var result = SnapshotCleanResult()
         let snapshotList = listLocalSnapshots()
         let snapshots = snapshotList.snapshots
@@ -874,19 +1121,24 @@ Opções:
                           TOKEN esperado: YES_DELETE_SNAPSHOTS
   --install-daemon    Instala automação com launchd.
   --uninstall-daemon  Remove automação e binário instalado.
-  --verbose           Mostra cada item processado.
+  --verbose           Mostra cada item processado e cada item ignorado.
 
 Notas:
   ~/Library/Caches: só itens com pelo menos 3 dias (considerando todo o conteúdo);
-  com.apple.* e CloudKit são sempre ignorados.
+  com.apple.*, CloudKit, familycircled e FamilyCircle são sempre excluídos.
+  Itens sem permissão ou ilegíveis são ignorados, nunca apagados, e não contam como erro.
 
 Códigos de saída:
   0  Sucesso.
-  1  Concluído com erros parciais (detalhes em stderr).
+  1  Concluído com erros parciais, ex.: falha ao remover um item (detalhes em stderr).
   2  Argumento inválido ou desconhecido.
 """)
 }
 
+// A app gráfica compila este ficheiro com -D GUI e fornece o seu próprio ponto de entrada (@main).
+// O parser rejeita expressões de nível superior mesmo num #if inativo, daí o exit estar numa declaração.
+#if !GUI
 let config = parseConfig()
 let manager = SystemDataManager()
-exit(manager.run(config: config))
+let cliExit: Never = exit(manager.run(config: config))
+#endif
