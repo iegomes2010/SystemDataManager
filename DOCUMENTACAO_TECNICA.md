@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| Versão documentada | 0.3.0, com as alterações por publicar |
-| Base | branch `main`, commit `21ab23c`, mais as alterações da secção "Por publicar" do `CHANGELOG.md` |
+| Versão documentada | 0.3.1 |
+| Base | branch `main`, commit `1002ba2`, mais a atualização da versão para 0.3.1 |
 | Data | 2026-12-21 |
 | Plataforma | macOS |
 | Linguagem | Swift (Foundation e SwiftUI), sem dependências externas |
@@ -54,7 +54,7 @@ Existe em duas formas:
 | **0.1.0** | 2026-03-22 | CLI com estado, simulação e limpeza; snapshots com token; automação por `launchd`; CI de compilação. |
 | **0.2.0** | 2026-12-21 | Reforço da segurança: idades, exclusões, symlinks, Archives opcionais, validação de argumentos e códigos de saída. |
 | **0.3.0** | 2026-12-21 | GUI SwiftUI, ícone, assinatura ad-hoc, itens ignorados separados dos erros, falhas agrupadas por causa e raízes em symlink. |
-| **Por publicar** | | A automação não limpa ao instalar (`--run-now` opcional); raízes que apontem para pastas pessoais são recusadas; reinstalação a partir da cópia instalada; CLI para macOS 13 ou posterior; CI compila a GUI. |
+| **0.3.1** | 2026-12-21 | A automação não limpa ao instalar (`--run-now` opcional); raízes que apontem para pastas pessoais são recusadas; reinstalação a partir da cópia instalada; CLI para macOS 13 ou posterior; CI compila a GUI. |
 
 Diferenças de comportamento mais relevantes:
 
@@ -549,7 +549,7 @@ O script pára no primeiro erro (`set -euo pipefail`) e:
 1. compila a CLI para a raiz do projeto, com alvo macOS 13.0;
 2. recria `dist/SystemDataManager.app` e copia o ícone;
 3. compila a GUI com `-O -parse-as-library -D GUI` e alvo macOS 13.0;
-4. escreve o `Info.plist` (identificador `com.eduardo.systemdatamanager`, versão `0.3.0`, região `pt-PT`);
+4. escreve o `Info.plist` (identificador `com.eduardo.systemdatamanager`, versão `0.3.1`, região `pt-PT`);
 5. assina o `.app` com assinatura ad-hoc e verifica-a;
 6. cria um DMG comprimido (UDZO, HFS+) com a app e um atalho para `/Applications`.
 

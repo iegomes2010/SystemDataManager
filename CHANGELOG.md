@@ -4,7 +4,7 @@ Todas as mudanças relevantes deste projeto passam a ser documentadas aqui.
 
 O formato segue a ideia de Keep a Changelog e o versionamento usa SemVer.
 
-## [Por publicar]
+## [0.3.1] - 2026-12-21
 
 ### Added
 - Opção `--run-now`: com `--install-daemon`, executa também uma limpeza real logo após a instalação.

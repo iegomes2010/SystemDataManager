@@ -7,7 +7,7 @@ Utilitário para macOS que ajuda a reduzir parte de **Dados do Sistema** limpand
 
 ## Versao atual
 
-- `0.3.0`
+- `0.3.1`
 - changelog em `CHANGELOG.md`
 - versionamento semantico (SemVer)
 
