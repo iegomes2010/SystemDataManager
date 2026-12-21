@@ -37,6 +37,8 @@ enum SkipReason {
     case unreadable
     /// O item, ou o seu alvo, fica fora da pasta esperada.
     case unsafe
+    /// A categoria aponta para uma pasta pessoal (ex.: DerivedData em symlink para ~/Documents).
+    case personalFolder
 
     init(_ error: Error) {
         if let cleanError = error as? CleanError {
@@ -82,10 +84,17 @@ struct SkippedItem {
     }
 }
 
-/// Categoria cuja pasta não pôde ser lida.
+/// Categoria cuja pasta não pôde ser lida ou foi recusada.
 struct UnreadableTarget {
     let name: String
     let reason: SkipReason
+    private let detail: String
+
+    init(name: String, error: Error) {
+        self.name = name
+        reason = SkipReason(error)
+        detail = error.localizedDescription
+    }
 
     var message: String {
         switch reason {
@@ -93,6 +102,7 @@ struct UnreadableTarget {
         case .permission: return "Não lido: sem permissão de leitura"
         case .unreadable: return "Não foi possível ler a pasta"
         case .unsafe: return "Ignorado: aponta para uma pasta não permitida"
+        case .personalFolder: return "Recusado: \(detail)"
         }
     }
 }
@@ -213,6 +223,7 @@ struct Config {
     var snapshotRetentionDays: Int = 7
     var snapshotConfirmPhrase: String = ""
     var includeArchives: Bool = false
+    var runNow: Bool = false
 }
 
 enum ExitCode {
@@ -231,6 +242,11 @@ final class SystemDataManager {
     private static let snapshotConfirmationPhrase = "YES_DELETE_SNAPSHOTS"
     private static let userCachesMinAgeDays = 3
     private static let protectedCachePrefixes = ["com.apple.", "CloudKit", "familycircled", "FamilyCircle"]
+    private static let launchAgentLabel = "com.eduardo.systemdatamanager"
+    /// Únicas pastas dentro da pasta pessoal onde uma categoria pode estar.
+    private static let cleanableHomeFolders = ["Library/Caches", "Library/Logs", "Library/Developer"]
+    /// Recusadas também quando estão noutro disco, através de um symlink.
+    private static let personalFolders = ["Desktop", "Documents", "Downloads", "Movies", "Music", "Pictures", "Public"]
 
     init() {
         self.homeDirectory = NSHomeDirectory()
@@ -441,7 +457,7 @@ final class SystemDataManager {
         } catch let error as POSIXError where error.code == .ENOENT {
             return
         } catch {
-            result.unreadableTargets.append(UnreadableTarget(name: target.name, reason: SkipReason(error)))
+            result.unreadableTargets.append(UnreadableTarget(name: target.name, error: error))
             return
         }
 
@@ -454,7 +470,7 @@ final class SystemDataManager {
             items = try itemsToClean(for: target, rootPath: canonicalRoot, skipped: &result.skipped)
                 .filter { !isSystemProtected($0) }
         } catch {
-            result.unreadableTargets.append(UnreadableTarget(name: target.name, reason: SkipReason(error)))
+            result.unreadableTargets.append(UnreadableTarget(name: target.name, error: error))
             return
         }
 
@@ -721,12 +737,70 @@ final class SystemDataManager {
         return path.hasPrefix(rootWithSlash)
     }
 
-    /// Recusa raízes cujo caminho real seja um volume inteiro, a pasta pessoal ou uma pasta que a contenha.
+    /// Identifica uma pasta independentemente do caminho usado. Comparar texto não chega: a mesma
+    /// pasta pode ser alcançada, por exemplo, por /Users/x e por /System/Volumes/Data/Users/x.
+    private struct FileIdentity: Hashable {
+        let device: dev_t
+        let inode: ino_t
+
+        init(_ path: String, followingSymlink: Bool = true) throws {
+            var info = stat()
+            guard (followingSymlink ? stat(path, &info) : lstat(path, &info)) == 0 else {
+                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+            }
+            device = info.st_dev
+            inode = info.st_ino
+        }
+    }
+
+    /// Identidade da pasta, seguida das de todas as pastas que a contêm, até "/".
+    private func identityChain(_ path: String) throws -> [FileIdentity] {
+        var current = try canonicalPath(path)
+        var chain = [try FileIdentity(current)]
+        while current != "/" {
+            current = (current as NSString).deletingLastPathComponent
+            chain.append(try FileIdentity(current))
+        }
+        return chain
+    }
+
+    /// Devolve `nil` se o ficheiro não existir; as restantes falhas são propagadas.
+    private func ifExists<T>(_ body: () throws -> T) throws -> T? {
+        do {
+            return try body()
+        } catch let error as POSIXError where error.code == .ENOENT {
+            return nil
+        }
+    }
+
+    /// Recusa raízes cujo caminho real seja um volume inteiro, uma pasta que contenha a pasta pessoal,
+    /// ou uma pasta pessoal. Destinos noutros discos (ex.: DerivedData num SSD externo) são aceites.
     private func validateRoot(_ canonicalRoot: String) throws {
         let isVolume = try URL(fileURLWithPath: canonicalRoot).resourceValues(forKeys: [.isVolumeKey]).isVolume
-        guard isVolume != true,
-              !isPath(try canonicalPath(homeDirectory), inside: canonicalRoot, allowEqual: true) else {
+        let root = try identityChain(canonicalRoot)
+        let home = try identityChain(homeDirectory)
+        guard isVolume != true, !home.dropFirst().contains(root[0]) else {
             throw CleanError("a raiz resolve para \(canonicalRoot)", reason: .unsafe)
+        }
+
+        let displayPath = (canonicalRoot as NSString).abbreviatingWithTildeInPath
+        let personalFolderError = CleanError("aponta para uma pasta pessoal (\(displayPath))", reason: .personalFolder)
+
+        if let homeIndex = root.firstIndex(of: home[0]) {
+            // Sem seguir symlinks: se ~/Library/Caches apontar para ~/Documents, o destino não passa a ser permitido.
+            let cleanable = try Self.cleanableHomeFolders.compactMap { folder in
+                try ifExists { try FileIdentity("\(homeDirectory)/\(folder)", followingSymlink: false) }
+            }
+            guard root[..<homeIndex].contains(where: cleanable.contains) else {
+                throw personalFolderError
+            }
+        }
+
+        for folder in Self.personalFolders {
+            guard let personal = try ifExists({ try identityChain("\(homeDirectory)/\(folder)") }) else { continue }
+            guard !root.contains(personal[0]), !personal.contains(root[0]) else {
+                throw personalFolderError
+            }
         }
     }
 
@@ -910,7 +984,7 @@ final class SystemDataManager {
         let launchAgentDir = "\(homeDirectory)/Library/LaunchAgents"
         let appSupportDir = "\(homeDirectory)/Library/Application Support/SystemDataManager"
         let binaryPath = "\(appSupportDir)/SystemDataManager"
-        let plistPath = "\(launchAgentDir)/com.eduardo.systemdatamanager.plist"
+        let plistPath = "\(launchAgentDir)/\(Self.launchAgentLabel).plist"
 
         do {
             try fileManager.createDirectory(atPath: launchAgentDir, withIntermediateDirectories: true)
@@ -942,12 +1016,23 @@ final class SystemDataManager {
             print("Automação instalada em: \(plistPath)")
             print("Binário fixo em: \(binaryPath)")
             print("Execução agendada a cada \(max(1, config.intervalHours)) hora(s).")
-            if loadCode == 0 {
-                print("launchd carregado com sucesso.")
+            guard loadCode == 0 else {
+                printError("Arquivo criado, mas não foi possível carregar com launchctl automaticamente (código \(loadCode)).")
+                return ExitCode.partialErrors
+            }
+            print("launchd carregado com sucesso.")
+
+            guard config.runNow else {
+                print("Nenhuma limpeza foi executada agora; a primeira será dentro de \(max(1, config.intervalHours)) hora(s).")
                 return ExitCode.success
             }
-            printError("Arquivo criado, mas não foi possível carregar com launchctl automaticamente (código \(loadCode)).")
-            return ExitCode.partialErrors
+            let startCode = runLaunchctl(["start", Self.launchAgentLabel])
+            guard startCode == 0 else {
+                printError("Automação instalada, mas não foi possível iniciar a limpeza imediata (código \(startCode)).")
+                return ExitCode.partialErrors
+            }
+            print("Limpeza imediata iniciada em segundo plano (--run-now). Resultado em: \(homeDirectory)/Library/Logs/SystemDataManager.log")
+            return ExitCode.success
         } catch {
             printError("Falha ao instalar automação: \(error.localizedDescription)")
             return ExitCode.partialErrors
@@ -955,7 +1040,7 @@ final class SystemDataManager {
     }
 
     private func uninstallDaemon() -> Int32 {
-        let plistPath = "\(homeDirectory)/Library/LaunchAgents/com.eduardo.systemdatamanager.plist"
+        let plistPath = "\(homeDirectory)/Library/LaunchAgents/\(Self.launchAgentLabel).plist"
         let appSupportDir = "\(homeDirectory)/Library/Application Support/SystemDataManager"
 
         _ = runLaunchctl(["unload", plistPath])
@@ -975,6 +1060,7 @@ final class SystemDataManager {
         }
     }
 
+    /// RunAtLoad fica desligado: com ele, o launchd limparia logo ao instalar e em cada início de sessão.
     private func makeLaunchAgentPlist(binaryPath: String, retentionDays: Int, intervalHours: Int, includeArchives: Bool) -> String {
         let archivesArgument = includeArchives ? "\n        <string>--include-archives</string>" : ""
         return """
@@ -983,7 +1069,7 @@ final class SystemDataManager {
 <plist version=\"1.0\">
 <dict>
     <key>Label</key>
-    <string>com.eduardo.systemdatamanager</string>
+    <string>\(Self.launchAgentLabel)</string>
     <key>ProgramArguments</key>
     <array>
         <string>\(binaryPath)</string>
@@ -995,7 +1081,7 @@ final class SystemDataManager {
     <key>StartInterval</key>
     <integer>\(intervalHours * 3600)</integer>
     <key>RunAtLoad</key>
-    <true/>
+    <false/>
     <key>StandardOutPath</key>
     <string>\(homeDirectory)/Library/Logs/SystemDataManager.log</string>
     <key>StandardErrorPath</key>
@@ -1067,6 +1153,8 @@ func parseConfig() -> Config {
             config.verbose = true
         case "--install-daemon":
             config.action = .installDaemon
+        case "--run-now":
+            config.runNow = true
         case "--uninstall-daemon":
             config.action = .uninstallDaemon
         case "--retention-days":
@@ -1104,7 +1192,7 @@ SystemDataManager (macOS)
 Uso:
   SystemDataManager --status [--retention-days N] [--include-archives] [--verbose]
   SystemDataManager --clean [--dry-run|--no-dry-run] [--retention-days N] [--verbose] [--include-snapshots] [--include-archives]
-  SystemDataManager --install-daemon [--interval-hours N] [--retention-days N] [--include-archives]
+  SystemDataManager --install-daemon [--interval-hours N] [--retention-days N] [--include-archives] [--run-now]
   SystemDataManager --uninstall-daemon
 
 Opções:
@@ -1119,13 +1207,17 @@ Opções:
   --snapshot-retention-days N  Idade mínima dos snapshots para limpar (padrão: 7).
   --confirm-snapshot-cleanup TOKEN  Obrigatório para apagar snapshots.
                           TOKEN esperado: YES_DELETE_SNAPSHOTS
-  --install-daemon    Instala automação com launchd.
+  --install-daemon    Instala automação com launchd. Não limpa de imediato: a primeira limpeza
+                      real acontece ao fim do primeiro intervalo.
+  --run-now           Com --install-daemon, executa também uma limpeza real logo após instalar.
   --uninstall-daemon  Remove automação e binário instalado.
   --verbose           Mostra cada item processado e cada item ignorado.
 
 Notas:
   ~/Library/Caches: só itens com pelo menos 3 dias (considerando todo o conteúdo);
   com.apple.*, CloudKit, familycircled e FamilyCircle são sempre excluídos.
+  Categorias que apontem (symlink) para uma pasta pessoal, ex.: ~/Documents, são recusadas;
+  destinos num disco externo são aceites.
   Itens sem permissão ou ilegíveis são ignorados, nunca apagados, e não contam como erro.
 
 Códigos de saída:
