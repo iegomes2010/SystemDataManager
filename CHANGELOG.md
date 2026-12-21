@@ -4,6 +4,25 @@ Todas as mudanças relevantes deste projeto passam a ser documentadas aqui.
 
 O formato segue a ideia de Keep a Changelog e o versionamento usa SemVer.
 
+## [0.3.0] - 2026-12-21
+
+### Added
+- Interface gráfica SwiftUI para macOS 13 ou posterior (`SystemDataManagerApp.swift`): estado do disco, espaço a libertar por categoria, botões "Analisar" e "Limpar" com confirmação antes de apagar.
+- Opções na interface para Xcode Archives e snapshots APFS (ambas desligadas por omissão; os snapshots exigem uma confirmação extra) e para os dias de retenção.
+
+### Changed
+- `build_app_dmg.sh` passa a gerar o `.app` e o DMG com a interface gráfica; o `.app` deixa de conter a ferramenta de linha de comandos.
+- `SystemDataManager.swift` partilha a lógica de limpeza com a interface gráfica. As opções da linha de comandos não mudam.
+- Itens sem permissão ou ilegíveis passam a "ignorados", com um resumo próprio (detalhe com `--verbose`), e deixam de causar o código de saída `1`. Só contam como erro as falhas reais de remoção e as de snapshots.
+- `familycircled` e `FamilyCircle` passam a ser sempre excluídos de `~/Library/Caches`.
+- Categorias bloqueadas pelo macOS mostram uma mensagem curta: "Não lido: falta Acesso Total ao Disco".
+
+### Fixed
+- As pastas de serviços do macOS no diretório temporário, que o sistema não deixa apagar (flag `sunlnk`), deixam de ser contadas como itens a limpar; antes geravam mais de uma centena de erros em cada limpeza.
+- Itens que desaparecem durante a limpeza deixam de contar como erro ou como ignorados.
+- As falhas de remoção são resumidas por causa, na app e na linha de comandos (lista completa com `--verbose`), e o espaço libertado inclui as pastas apagadas só em parte.
+- `DerivedData` e `Archives` que sejam links simbólicos (ex.: para um disco externo) passam a ser lidos; antes falhavam mesmo com permissão. São recusados destinos que sejam um volume inteiro, a pasta pessoal ou uma pasta que a contenha.
+
 ## [0.2.0] - 2026-12-21
 
 ### Added

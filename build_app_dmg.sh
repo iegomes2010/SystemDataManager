@@ -6,6 +6,7 @@ DIST_DIR="$ROOT_DIR/dist"
 APP_NAME="SystemDataManager.app"
 APP_DIR="$DIST_DIR/$APP_NAME"
 MACOS_DIR="$APP_DIR/Contents/MacOS"
+RESOURCES_DIR="$APP_DIR/Contents/Resources"
 PLIST_PATH="$APP_DIR/Contents/Info.plist"
 DMG_STAGE="$DIST_DIR/dmg-stage"
 DMG_PATH="$DIST_DIR/SystemDataManager.dmg"
@@ -17,8 +18,15 @@ swiftc "$ROOT_DIR/SystemDataManager.swift" -o "$ROOT_DIR/SystemDataManager"
 
 # Create .app bundle
 rm -rf "$APP_DIR"
-mkdir -p "$MACOS_DIR"
-cp "$ROOT_DIR/SystemDataManager" "$MACOS_DIR/SystemDataManager"
+mkdir -p "$MACOS_DIR" "$RESOURCES_DIR"
+cp "$ROOT_DIR/AppIcon.icns" "$RESOURCES_DIR/AppIcon.icns"
+
+# Build GUI executable: -D GUI leaves out the CLI entry point, the app provides @main.
+# The explicit target must match LSMinimumSystemVersion in the Info.plist below.
+swiftc -O -parse-as-library -D GUI \
+    -target "$(uname -m)-apple-macosx13.0" \
+    "$ROOT_DIR/SystemDataManager.swift" "$ROOT_DIR/SystemDataManagerApp.swift" \
+    -o "$MACOS_DIR/SystemDataManager"
 chmod 755 "$MACOS_DIR/SystemDataManager"
 
 cat > "$PLIST_PATH" <<'PLIST'
@@ -27,9 +35,15 @@ cat > "$PLIST_PATH" <<'PLIST'
 <plist version="1.0">
 <dict>
     <key>CFBundleDevelopmentRegion</key>
-    <string>en</string>
+    <string>pt-PT</string>
+    <key>CFBundleLocalizations</key>
+    <array>
+        <string>pt-PT</string>
+    </array>
     <key>CFBundleExecutable</key>
     <string>SystemDataManager</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
     <key>CFBundleIdentifier</key>
     <string>com.eduardo.systemdatamanager</string>
     <key>CFBundleInfoDictionaryVersion</key>
@@ -39,14 +53,21 @@ cat > "$PLIST_PATH" <<'PLIST'
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.0</string>
+    <string>0.3.0</string>
     <key>CFBundleVersion</key>
-    <string>1</string>
+    <string>0.3.0</string>
     <key>LSMinimumSystemVersion</key>
     <string>13.0</string>
+    <key>NSHighResolutionCapable</key>
+    <true/>
 </dict>
 </plist>
 PLIST
+
+# Ad-hoc sign the finished bundle; any later change to it invalidates the signature.
+# This is not notarization: Gatekeeper still asks for confirmation on downloaded copies.
+codesign --force --deep --sign - "$APP_DIR"
+codesign --verify --deep --strict "$APP_DIR"
 
 # Build DMG with app + Applications shortcut
 rm -rf "$DMG_STAGE"
