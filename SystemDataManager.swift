@@ -990,11 +990,22 @@ final class SystemDataManager {
             try fileManager.createDirectory(atPath: launchAgentDir, withIntermediateDirectories: true)
             try fileManager.createDirectory(atPath: appSupportDir, withIntermediateDirectories: true)
 
-            let currentExecutable = URL(fileURLWithPath: CommandLine.arguments[0]).standardized.path
-            if fileManager.fileExists(atPath: binaryPath) {
-                try fileManager.removeItem(atPath: binaryPath)
+            // Bundle.main e não argv[0], que não traz o caminho quando o comando é encontrado através do PATH.
+            guard let executableURL = Bundle.main.executableURL else {
+                throw CleanError("não foi possível determinar o caminho do executável")
             }
-            try fileManager.copyItem(atPath: currentExecutable, toPath: binaryPath)
+            let currentExecutable = executableURL.resolvingSymlinksInPath().path
+            let currentIdentity = try FileIdentity(currentExecutable)
+            let installedIdentity = try ifExists { try FileIdentity(binaryPath) }
+
+            // Reinstalação a partir da cópia instalada: apagar o destino apagaria também a origem.
+            let alreadyInstalled = installedIdentity == currentIdentity
+            if !alreadyInstalled {
+                if installedIdentity != nil {
+                    try fileManager.removeItem(atPath: binaryPath)
+                }
+                try fileManager.copyItem(atPath: currentExecutable, toPath: binaryPath)
+            }
 
             let process = Process()
             process.executableURL = URL(fileURLWithPath: "/bin/chmod")
@@ -1015,6 +1026,9 @@ final class SystemDataManager {
 
             print("Automação instalada em: \(plistPath)")
             print("Binário fixo em: \(binaryPath)")
+            if alreadyInstalled {
+                print("O binário instalado é o que está em execução: não foi copiado, só a configuração foi atualizada.")
+            }
             print("Execução agendada a cada \(max(1, config.intervalHours)) hora(s).")
             guard loadCode == 0 else {
                 printError("Arquivo criado, mas não foi possível carregar com launchctl automaticamente (código \(loadCode)).")

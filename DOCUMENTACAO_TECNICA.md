@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Versão documentada | 0.3.0, com as alterações por publicar |
-| Base | branch `main`, commit `21ab23c`, mais as correções de segurança da automação e das raízes em symlink |
+| Base | branch `main`, commit `21ab23c`, mais as alterações da secção "Por publicar" do `CHANGELOG.md` |
 | Data | 2026-12-21 |
 | Plataforma | macOS |
 | Linguagem | Swift (Foundation e SwiftUI), sem dependências externas |
@@ -54,7 +54,7 @@ Existe em duas formas:
 | **0.1.0** | 2026-03-22 | CLI com estado, simulação e limpeza; snapshots com token; automação por `launchd`; CI de compilação. |
 | **0.2.0** | 2026-12-21 | Reforço da segurança: idades, exclusões, symlinks, Archives opcionais, validação de argumentos e códigos de saída. |
 | **0.3.0** | 2026-12-21 | GUI SwiftUI, ícone, assinatura ad-hoc, itens ignorados separados dos erros, falhas agrupadas por causa e raízes em symlink. |
-| **Por publicar** | | A automação não limpa ao instalar (`--run-now` opcional); raízes que apontem para pastas pessoais são recusadas. |
+| **Por publicar** | | A automação não limpa ao instalar (`--run-now` opcional); raízes que apontem para pastas pessoais são recusadas; reinstalação a partir da cópia instalada; CLI para macOS 13 ou posterior; CI compila a GUI. |
 
 Diferenças de comportamento mais relevantes:
 
@@ -291,7 +291,7 @@ O Acesso Total ao Disco não resolve erros `EACCES` nem permite apagar itens pro
 ### 5.1 Compilar
 
 ```bash
-swiftc SystemDataManager.swift -o SystemDataManager
+swiftc -target "$(uname -m)-apple-macosx13.0" SystemDataManager.swift -o SystemDataManager
 ```
 
 ### 5.2 Opções
@@ -408,7 +408,7 @@ A contagem do intervalo recomeça sempre que o agente é carregado, incluindo em
 
 A instalação:
 
-1. copia o executável para `~/Library/Application Support/SystemDataManager/SystemDataManager`, com permissões `755`;
+1. copia o executável para `~/Library/Application Support/SystemDataManager/SystemDataManager`, com permissões `755` (se o programa em execução já for essa cópia, não apaga nem copia);
 2. escreve `~/Library/LaunchAgents/com.eduardo.systemdatamanager.plist`;
 3. recarrega o agente com `launchctl unload` e `launchctl load`;
 4. só com `--run-now`, inicia uma limpeza com `launchctl start`.
@@ -432,7 +432,12 @@ Não existe opção para consultar o estado da automação. Pode usar-se:
 launchctl list | grep com.eduardo.systemdatamanager
 ```
 
-O agente usa uma cópia do binário. Para mudar opções ou atualizar a versão, execute de novo `--install-daemon` **a partir do binário recém-compilado**, indicando o caminho (`./SystemDataManager`), e não a partir da cópia instalada (ver [secção 10](#10-limitações-conhecidas)).
+O agente usa uma cópia do binário. Execute de novo `--install-daemon`:
+
+- **para mudar opções**, a partir de qualquer cópia, incluindo a instalada. O plist é reescrito por inteiro: indique todas as opções pretendidas, porque as omitidas voltam ao valor por omissão;
+- **para atualizar a versão**, a partir do binário recém-compilado, que substitui a cópia instalada.
+
+A origem e o destino são comparados pela identidade no sistema de ficheiros (dispositivo e inode), pelo que a cópia instalada é reconhecida também através de um link simbólico ou do `PATH`.
 
 > Os agentes instalados com a versão 0.3.0 ou anterior mantêm `RunAtLoad` ativo, e limpam em cada início de sessão, até serem instalados de novo.
 
@@ -520,15 +525,16 @@ Nos snapshots, a análise mostra "elegíveis de encontrados" (por exemplo, "2 de
 
 | Requisito | Pormenor |
 |---|---|
-| macOS | GUI: **13 ou posterior** (`LSMinimumSystemVersion` e alvo de compilação). |
+| macOS | CLI e GUI: **13 ou posterior** (alvo de compilação; na GUI, também `LSMinimumSystemVersion`). |
 | Arquitetura | **Apple Silicon** (`arm64`) no artefacto atual. |
 | Ferramentas | Compilador Swift (Xcode ou Command Line Tools), `codesign` e `hdiutil`. |
 
-- O script compila para a arquitetura da máquina (`uname -m`); não gera um binário universal. Num Mac Intel o alvo seria `x86_64`, combinação que não foi testada.
-- A **CLI é compilada sem alvo explícito**. O binário local ficou com versão mínima 27.3, a da máquina de compilação, pelo que não deve ser distribuído para sistemas anteriores. Para fixar a versão mínima:
+- O script usa o mesmo alvo para a CLI e a GUI: `$(uname -m)-apple-macosx13.0`. Sem alvo explícito, o `swiftc` exigiria a versão do macOS da máquina de compilação.
+- **Não é gerado um binário universal**, por decisão: a CLI não é incluída no DMG e quem a usa compila-a no próprio Mac, onde `uname -m` escolhe a arquitetura certa; um binário universal obrigaria a compilar duas vezes e a juntar os resultados com `lipo`. A CLI também compila para `x86_64`, mas nunca foi testada num Mac Intel.
+- Para confirmar a versão mínima (campo `minos`):
 
 ```bash
-swiftc -target arm64-apple-macosx13.0 SystemDataManager.swift -o SystemDataManager
+vtool -show-build SystemDataManager
 ```
 
 ### 8.2 `build_app_dmg.sh`
@@ -540,7 +546,7 @@ open dist/SystemDataManager.app
 
 O script pára no primeiro erro (`set -euo pipefail`) e:
 
-1. compila a CLI para a raiz do projeto;
+1. compila a CLI para a raiz do projeto, com alvo macOS 13.0;
 2. recria `dist/SystemDataManager.app` e copia o ícone;
 3. compila a GUI com `-O -parse-as-library -D GUI` e alvo macOS 13.0;
 4. escreve o `Info.plist` (identificador `com.eduardo.systemdatamanager`, versão `0.3.0`, região `pt-PT`);
@@ -571,7 +577,7 @@ Se existir no futuro uma conta paga, será preciso assinar com Developer ID e *h
 
 ### 8.4 Integração contínua
 
-`.github/workflows/ci.yml` corre em cada push para `main` e em cada pull request, em `macos-latest`. **Compila apenas a CLI**: não compila a GUI, não executa testes, não gera o DMG e não publica versões.
+`.github/workflows/ci.yml` corre em cada push para `main` e em cada pull request, em `macos-latest`. Compila a CLI e a GUI num único job, com o mesmo alvo do `build_app_dmg.sh`, mas sem `-O`, para ser mais rápido. Não executa testes, não gera o DMG e não publica versões.
 
 ---
 
@@ -603,9 +609,14 @@ O repositório **não contém testes automatizados** nem registo de testes manua
 | Raiz em symlink para uma pasta de teste externa e para um volume exFAT (imagem de disco) | Aceite; só o conteúdo do destino foi apagado |
 | `--install-daemon` | `RunAtLoad` a `false`, `StartInterval` correto, sem `launchctl start`; nada apagado |
 | `--install-daemon --run-now` | Mesmo `RunAtLoad`; um único `launchctl start`, depois de `load` |
+| `--install-daemon` a partir da cópia instalada (caminho direto, link simbólico ou `PATH`) | Código 0; binário intacto (mesmo inode), plist atualizado e agente recarregado. O código anterior apagava o binário e terminava com código 1 (caminho direto e `PATH`) |
+| `--install-daemon` a partir de outro binário | A cópia instalada é substituída |
 | Listagem de snapshots | Executada sem erros; não havia snapshots |
 | `build_app_dmg.sh` de ponta a ponta | App e DMG gerados |
 | `.app` gerada em `dist/` | Assinatura ad-hoc válida, `arm64`, mínimo macOS 13.0 |
+| CLI gerada pelo script (`vtool -show-build`) | `arm64`, mínimo macOS 13.0 |
+| CLI compilada para `x86_64` | Mínimo macOS 13.0; `--help` executado com o Rosetta |
+| Comandos de compilação da CI, executados localmente | Sem erros |
 
 **Não foi verificado:**
 
@@ -637,8 +648,6 @@ O repositório **não contém testes automatizados** nem registo de testes manua
 
 **Automação**
 
-- Executar `--install-daemon` a partir da cópia já instalada falha: o binário de destino é apagado antes de ser copiado e, neste caso, é o mesmo ficheiro.
-- O caminho do executável é obtido de `argv[0]`. Se o comando for encontrado através do `PATH`, sem caminho explícito, a cópia pode falhar.
 - As opções de snapshots são ignoradas sem aviso.
 - O intervalo recomeça em cada início de sessão; com sessões mais curtas do que o intervalo, a limpeza não ocorre.
 - Os registos do agente não têm rotação própria.
@@ -646,8 +655,8 @@ O repositório **não contém testes automatizados** nem registo de testes manua
 **Distribuição e qualidade**
 
 - App não notarizada e DMG não assinado.
-- Sem binário universal nem versão mínima fixa para a CLI.
-- Sem testes automatizados; a CI não compila a GUI.
+- Sem binário universal: cada compilação serve só a arquitetura da máquina.
+- Sem testes automatizados; a CI só verifica a compilação.
 - A única tag presente no repositório local é `v0.1.0`.
 - Mensagens da CLI com português europeu e do Brasil misturados.
 
@@ -662,7 +671,7 @@ SystemDataManager/
 ├── .github/
 │   ├── ISSUE_TEMPLATE/          Formulários de erro e de sugestão
 │   ├── PULL_REQUEST_TEMPLATE.md
-│   └── workflows/ci.yml         Compilação da CLI
+│   └── workflows/ci.yml         Compilação da CLI e da GUI
 ├── .gitattributes
 ├── .gitignore
 ├── AppIcon.icns                 Ícone da app
@@ -681,13 +690,14 @@ SystemDataManager/
 
 1. Crie uma branch a partir de `main`.
 2. Faça alterações pequenas e objetivas.
-3. Compile **a CLI e a GUI**, porque a CI só cobre a primeira:
+3. Compile **a CLI e a GUI**, como faz a CI:
 
    ```bash
-   swiftc SystemDataManager.swift -o SystemDataManager
+   swiftc -target "$(uname -m)-apple-macosx13.0" \
+     SystemDataManager.swift -o SystemDataManager
    mkdir -p build
-   swiftc -parse-as-library -D GUI SystemDataManager.swift \
-     SystemDataManagerApp.swift -o build/SystemDataManagerApp
+   swiftc -parse-as-library -D GUI -target "$(uname -m)-apple-macosx13.0" \
+     SystemDataManager.swift SystemDataManagerApp.swift -o build/SystemDataManagerApp
    ```
 
 4. Valide com `--status --verbose` e `--clean --dry-run`. Teste remoções reais apenas com dados fictícios.
