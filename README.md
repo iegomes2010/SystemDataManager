@@ -93,6 +93,13 @@ Instalar automação para rodar a cada 24h:
 ./SystemDataManager --install-daemon --interval-hours 24 --retention-days 7
 ```
 
+A instalação **não** limpa nada de imediato: a primeira limpeza real acontece ao fim do primeiro intervalo. A contagem recomeça em cada início de sessão, por isso convém escolher um intervalo mais curto do que a duração habitual da sessão. Para executar também uma limpeza real logo após instalar:
+```bash
+./SystemDataManager --install-daemon --interval-hours 24 --retention-days 7 --run-now
+```
+
+Se instalou a automação com a versão 0.3.0 ou anterior, volte a instalá-la com o binário novo: a configuração antiga limpa ao instalar e em cada início de sessão.
+
 Remover automação:
 ```bash
 ./SystemDataManager --uninstall-daemon
@@ -117,7 +124,12 @@ As pastas que o macOS marca como não removíveis (ex.: as dos seus serviços no
 
 "Não lido: falta Acesso Total ao Disco" significa que o macOS bloqueou a pasta. Conceda o acesso em Definições do Sistema › Privacidade e Segurança: à app, ou ao Terminal no caso da linha de comandos. A app tem assinatura ad-hoc, por isso é preciso voltar a conceder o acesso depois de instalar uma nova compilação.
 
-Se `DerivedData` ou `Archives` forem links simbólicos (ex.: para um disco externo), é analisada e limpa a pasta de destino. São recusados destinos que sejam um volume inteiro, a pasta pessoal ou uma pasta que a contenha.
+Se `DerivedData` ou `Archives` forem links simbólicos (ex.: para um disco externo), é analisada e limpa a pasta de destino. São recusados, sem apagar nada, os destinos que sejam:
+- um volume inteiro ou uma pasta que contenha a pasta pessoal;
+- a pasta pessoal ou qualquer pasta dentro dela (Secretária, Documentos, Transferências, projetos, etc.), exceto dentro de `~/Library/Caches`, `~/Library/Logs` e `~/Library/Developer`;
+- Secretária, Documentos, Transferências, Filmes, Música, Imagens ou Pública, mesmo que tenham sido movidas para outro disco.
+
+A categoria mostra então, por exemplo, "Recusado: aponta para uma pasta pessoal (~/Documents)". Outras pastas num disco externo são aceites: confirme que o link aponta para uma pasta só com dados do Xcode.
 
 ## Observações
 - Nem todo valor de “Dados do Sistema” é limpável automaticamente.

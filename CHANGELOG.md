@@ -4,6 +4,16 @@ Todas as mudanças relevantes deste projeto passam a ser documentadas aqui.
 
 O formato segue a ideia de Keep a Changelog e o versionamento usa SemVer.
 
+## [Por publicar]
+
+### Added
+- Opção `--run-now`: com `--install-daemon`, executa também uma limpeza real logo após a instalação.
+
+### Security
+- `--install-daemon` deixa de limpar de imediato e em cada início de sessão (`RunAtLoad` desligado): a primeira limpeza acontece ao fim do primeiro intervalo. Quem já tinha a automação instalada deve instalá-la de novo.
+- Categorias que sejam links simbólicos para pastas pessoais (ex.: `DerivedData` para `~/Documents`) passam a ser recusadas, com uma mensagem que indica o destino. Os destinos em discos externos continuam a ser aceites.
+- A recusa da pasta pessoal deixa de poder ser contornada por um caminho equivalente, como `/System/Volumes/Data/Users/…`.
+
 ## [0.3.0] - 2026-12-21
 
 ### Added
